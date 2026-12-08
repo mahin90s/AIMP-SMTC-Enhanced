@@ -19,12 +19,12 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName", "kong_rolo\0"
-            VALUE "FileDescription", "AIMP SMTC Enhanced Plugin\0"
+            VALUE "FileDescription", "AIMP SMTC Sync Plugin\0"
             VALUE "FileVersion", AIMPSMTCSYNC_FILE_VERSION_STRING
             VALUE "InternalName", "AimpSmtcSync\0"
             VALUE "LegalCopyright", "Based on AIMP SMTC Sync by kong_rolo\0"
             VALUE "OriginalFilename", "AimpSmtcSync.dll\0"
-            VALUE "ProductName", "AIMP SMTC Enhanced\0"
+            VALUE "ProductName", "AIMP SMTC Sync\0"
             VALUE "ProductVersion", AIMPSMTCSYNC_PRODUCT_VERSION_STRING
         END
     END

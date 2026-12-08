@@ -5,7 +5,6 @@
 #include <string>
 #include <functional>
 #include <utility>
-#include <cstdlib>
 
 #pragma comment(lib, "Comctl32.lib")
 
@@ -37,83 +36,33 @@ namespace
         return path;
     }
 
-    int ReadValidatedInteger(const wchar_t* key, int defaultValue, const std::wstring& path)
-    {
-        wchar_t buffer[32]{};
-        const DWORD length = GetPrivateProfileStringW(kSettingsSection, key, L"", buffer,
-            static_cast<DWORD>(_countof(buffer)), path.c_str());
-        if (length == 0)
-            return defaultValue;
-
-        wchar_t* end = nullptr;
-        const long value = wcstol(buffer, &end, 10);
-        if (end == buffer)
-            return defaultValue;
-        while (*end == L' ' || *end == L'\t') ++end;
-        if (*end != L' ' && *end != L'\t' && *end != L'\0')
-            return defaultValue;
-        if (value < -1 || value > 1'000'000)
-            return defaultValue;
-        return static_cast<int>(value);
-    }
-
-    bool ReadValidatedBoolean(const wchar_t* key, bool defaultValue, const std::wstring& path)
-    {
-        const int value = ReadValidatedInteger(key, defaultValue ? 1 : 0, path);
-        return value == 0 ? false : (value == 1 ? true : defaultValue);
-    }
-
-    bool SettingsEqual(const SmtcFeatureSettings& a, const SmtcFeatureSettings& b)
-    {
-        return a.enabled == b.enabled &&
-            a.showArtwork == b.showArtwork &&
-            a.syncShuffle == b.syncShuffle &&
-            a.syncRepeat == b.syncRepeat &&
-            a.allowTimelineSeeking == b.allowTimelineSeeking &&
-            a.seekStepSeconds == b.seekStepSeconds;
-    }
-
     void LoadSettingsFromIni(const std::wstring& path, SmtcFeatureSettings& s)
     {
-        if (path.empty())
-            return;
-
-        s.enabled = ReadValidatedBoolean(L"EnableSMTC", s.enabled, path);
-        s.showArtwork = ReadValidatedBoolean(L"ShowArtwork", s.showArtwork, path);
-        s.syncShuffle = ReadValidatedBoolean(L"SyncShuffle", s.syncShuffle, path);
-        s.syncRepeat = ReadValidatedBoolean(L"SyncRepeat", s.syncRepeat, path);
-        s.allowTimelineSeeking = ReadValidatedBoolean(L"AllowTimelineSeeking", s.allowTimelineSeeking, path);
-        s.seekStepSeconds = ReadValidatedInteger(L"SeekStepSeconds", s.seekStepSeconds, path);
-        NormalizeSmtcFeatureSettings(s);
+        if (path.empty()) return;
+        s.enabled = GetPrivateProfileIntW(kSettingsSection, L"EnableSMTC", s.enabled ? 1 : 0, path.c_str()) != 0;
+        s.showArtwork = GetPrivateProfileIntW(kSettingsSection, L"ShowArtwork", s.showArtwork ? 1 : 0, path.c_str()) != 0;
+        s.syncShuffle = GetPrivateProfileIntW(kSettingsSection, L"SyncShuffle", s.syncShuffle ? 1 : 0, path.c_str()) != 0;
+        s.syncRepeat = GetPrivateProfileIntW(kSettingsSection, L"SyncRepeat", s.syncRepeat ? 1 : 0, path.c_str()) != 0;
+        s.allowTimelineSeeking = GetPrivateProfileIntW(kSettingsSection, L"AllowTimelineSeeking", s.allowTimelineSeeking ? 1 : 0, path.c_str()) != 0;
+        s.seekStepSeconds = GetPrivateProfileIntW(kSettingsSection, L"SeekStepSeconds", s.seekStepSeconds, path.c_str());
+        if (s.seekStepSeconds != 5 && s.seekStepSeconds != 10 && s.seekStepSeconds != 15 && s.seekStepSeconds != 30 && s.seekStepSeconds != 60)
+            s.seekStepSeconds = 10;
     }
 
-    bool SaveSettingsToIni(const std::wstring& path, const SmtcFeatureSettings& settings)
+    void SaveSettingsToIni(const std::wstring& path, const SmtcFeatureSettings& s)
     {
-        if (path.empty())
-            return false;
-
-        SmtcFeatureSettings normalized = settings;
-        NormalizeSmtcFeatureSettings(normalized);
+        if (path.empty()) return;
         auto write = [&](const wchar_t* key, bool value)
         {
-            return WritePrivateProfileStringW(kSettingsSection, key, value ? L"1" : L"0", path.c_str()) != FALSE;
+            WritePrivateProfileStringW(kSettingsSection, key, value ? L"1" : L"0", path.c_str());
         };
-
-        bool success = true;
-        success = write(L"EnableSMTC", normalized.enabled) && success;
-        success = write(L"ShowArtwork", normalized.showArtwork) && success;
-        success = write(L"SyncShuffle", normalized.syncShuffle) && success;
-        success = write(L"SyncRepeat", normalized.syncRepeat) && success;
-        success = write(L"AllowTimelineSeeking", normalized.allowTimelineSeeking) && success;
-        const std::wstring step = std::to_wstring(normalized.seekStepSeconds);
-        success = (WritePrivateProfileStringW(kSettingsSection, L"SeekStepSeconds", step.c_str(), path.c_str()) != FALSE) && success;
-
-        // Flush the profile API cache, then read back and compare so a failed write is not
-        // silently treated as a durable preference save.
-        success = (WritePrivateProfileStringW(nullptr, nullptr, nullptr, path.c_str()) != FALSE) && success;
-        SmtcFeatureSettings persisted;
-        LoadSettingsFromIni(path, persisted);
-        return success && SettingsEqual(normalized, persisted);
+        write(L"EnableSMTC", s.enabled);
+        write(L"ShowArtwork", s.showArtwork);
+        write(L"SyncShuffle", s.syncShuffle);
+        write(L"SyncRepeat", s.syncRepeat);
+        write(L"AllowTimelineSeeking", s.allowTimelineSeeking);
+        const std::wstring step = std::to_wstring(std::clamp(s.seekStepSeconds, 5, 60));
+        WritePrivateProfileStringW(kSettingsSection, L"SeekStepSeconds", step.c_str(), path.c_str());
     }
 }
 
@@ -208,23 +157,14 @@ public:
         {
             if (m_settings) m_pending = *m_settings;
             if (m_settingsPath) LoadSettingsFromIni(*m_settingsPath, m_pending);
-            NormalizeSmtcFeatureSettings(m_pending);
             UpdateControls();
         }
         else if (id == AIMP_SERVICE_OPTIONSDIALOG_NOTIFICATION_SAVE)
         {
             ReadControls();
-            NormalizeSmtcFeatureSettings(m_pending);
-            const bool persisted = m_settingsPath && SaveSettingsToIni(*m_settingsPath, m_pending);
             if (m_settings) *m_settings = m_pending;
+            if (m_settingsPath) SaveSettingsToIni(*m_settingsPath, m_pending);
             if (m_apply) m_apply(m_pending);
-            if (!persisted && m_window)
-            {
-                MessageBoxW(m_window,
-                    L"AIMP SMTC Enhanced could not verify that its settings were saved. "
-                    L"The selected settings are active for this session, but may not survive a restart.",
-                    L"AIMP SMTC Enhanced", MB_OK | MB_ICONWARNING);
-            }
         }
     }
 
