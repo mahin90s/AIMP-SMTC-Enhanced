@@ -1,0 +1,16 @@
+.vs/
+bin/
+obj/
+*.user
+*.suo
+*.pdb
+*.exp
+*.lib
+*.ilk
+*.tlog
+*.log
+# The AIMP SDK headers are required by CI and must be committed.
+!sdk/
+!sdk/Sources/
+!sdk/Sources/Cpp/
+!sdk/Sources/Cpp/**
