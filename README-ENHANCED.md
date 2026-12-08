@@ -1,34 +1,24 @@
-# AIMP SMTC Enhanced 0.6.0-dev
+# AIMP SMTC Enhanced 0.5.0-dev
 
-Native x64 AIMP plugin integrating playback with Windows System Media Transport Controls (SMTC).
+Enhanced native AIMP plugin for Windows System Media Transport Controls.
 
-## Included functionality
+## Settings page
 
-- AIMP Preferences settings page
-- Persistent settings in the AIMP profile directory
-- Master SMTC enable/disable
-- Embedded album-art display toggle
-- Shuffle synchronization toggle
-- Repeat synchronization toggle
-- Timeline seeking toggle
-- Native SMTC Rewind and FastForward button handling
-- Configurable rewind/fast-forward step: 5, 10, 15, 30, or 60 seconds
-- Validated INI settings with save/read-back verification
-- Explicit SMTC session cleanup when the plugin is disabled or finalized
+The plugin adds an AIMP Preferences page with persistent options for:
 
-## Explicit exclusions
+- Enable/disable Windows SMTC integration
+- Show/hide embedded album artwork
+- Synchronize shuffle
+- Synchronize repeat
+- Enable/disable Windows timeline, rewind and fast-forward seeking
+- Choose a rewind/fast-forward interval: 5, 10, 15, 30 or 60 seconds
 
-- No internet-radio-specific metadata features
-- No artwork fallback/search system; existing embedded/local artwork support is retained
+Settings are stored in `AIMP-SMTC-Enhanced.ini` under the AIMP profile directory.
+
+## Seeking behavior
+
+Windows SMTC exposes absolute timeline seeking plus dedicated FastForward and Rewind buttons. Timeline dragging seeks to the requested absolute position; the separate buttons seek by the configured interval.
 
 ## Build
 
-Use `.github/workflows/build-windows.yml`. GitHub Actions builds Release x64 on a Windows runner using MSBuild and the AIMP SDK v5.40 headers in `sdk/Sources/Cpp`. No local Visual Studio installation is required.
-
-## Target environment
-
-- AIMP 5.40.2731
-- Windows 11 26H2
-- AIMP SDK v5.40 C++ headers
-
-The 0.6.0-dev changes have not yet been compiled or runtime-tested. A successful GitHub Actions build is required first, followed by runtime testing in AIMP.
+Use the included GitHub Actions workflow to build Release x64 on a Windows runner. The repository includes AIMP SDK v5.40 C++ headers at `sdk/Sources/Cpp`.
