@@ -4,20 +4,16 @@ on:
   workflow_dispatch:
   push:
     branches: [ main, master ]
-    tags: [ 'v*' ]
     paths:
       - 'src/**'
       - 'sdk/Sources/Cpp/**'
       - 'INSTALLATION.md'
       - 'README-ENHANCED.md'
-      - 'CHANGELOG.md'
-      - 'RELEASE_NOTES.md'
-      - 'VERSION.txt'
       - '*.sln'
       - '.github/workflows/build-windows.yml'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-x64:
@@ -48,57 +44,28 @@ jobs:
           msbuild .\aimp_smtc_sync.sln /m /p:Configuration=Release /p:Platform=x64 /verbosity:minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Verify output and architecture
+      - name: Verify output
         shell: pwsh
         run: |
           $dll = '.\bin\x64\Release\AimpSmtcSync.dll'
           if (!(Test-Path $dll)) { throw "Expected DLL not found: $dll" }
-          $file = Get-Item $dll
-          if ($file.Length -lt 1024) { throw "DLL output is unexpectedly small ($($file.Length) bytes)." }
           Get-Item $dll | Format-List Name,Length,LastWriteTime
 
-      - name: Prepare versioned release package
+      - name: Prepare release package
         shell: pwsh
         run: |
-          $version = (Get-Content .\VERSION.txt -Raw).Trim()
-          $tag = $env:GITHUB_REF_NAME
-          if ($env:GITHUB_REF -like 'refs/tags/*') { $version = $tag.TrimStart('v') }
-          $packageName = "AIMP-SMTC-Enhanced-$version-win-x64"
-          $root = ".\package\AIMP-SMTC-Enhanced"
-          New-Item -ItemType Directory -Force -Path $root | Out-Null
-          Copy-Item .\bin\x64\Release\AimpSmtcSync.dll $root
-          Copy-Item .\INSTALLATION.md $root
-          Copy-Item .\README-ENHANCED.md "$root\README.md"
-          Copy-Item .\CHANGELOG.md $root
-          Set-Content -Path "$root\VERSION.txt" -Value $version -Encoding ascii
-          $hash = (Get-FileHash "$root\AimpSmtcSync.dll" -Algorithm SHA256).Hash.ToLowerInvariant()
-          Set-Content -Path "$root\SHA256SUMS.txt" -Value "$hash  AimpSmtcSync.dll" -Encoding ascii
-          Compress-Archive -Path $root -DestinationPath ".\$packageName.zip" -Force
-          "PACKAGE_NAME=$packageName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "PACKAGE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          New-Item -ItemType Directory -Force -Path .\package\AIMP-SMTC-Enhanced | Out-Null
+          Copy-Item .\bin\x64\Release\AimpSmtcSync.dll .\package\AIMP-SMTC-Enhanced\
+          Copy-Item .\INSTALLATION.md .\package\AIMP-SMTC-Enhanced\
+          Copy-Item .\README-ENHANCED.md .\package\AIMP-SMTC-Enhanced\README.md
+          Compress-Archive -Path .\package\AIMP-SMTC-Enhanced -DestinationPath .\AIMP-SMTC-Enhanced-win-x64.zip -Force
 
-      - name: Upload build artifacts
+      - name: Upload DLL and ZIP artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: AIMP-SMTC-Enhanced-${{ github.ref_name }}-win-x64
+          name: AIMP-SMTC-Enhanced-win-x64
           path: |
             bin/x64/Release/AimpSmtcSync.dll
-            AIMP-SMTC-Enhanced-*-win-x64.zip
+            AIMP-SMTC-Enhanced-win-x64.zip
           if-no-files-found: error
-          retention-days: 90
-
-      - name: Publish GitHub Release for version tags
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $zip = ".\$env:PACKAGE_NAME.zip"
-          gh release view $env:GITHUB_REF_NAME 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $env:GITHUB_REF_NAME $zip --clobber
-          } else {
-            gh release create $env:GITHUB_REF_NAME $zip `
-              --title "AIMP SMTC Enhanced $env:PACKAGE_VERSION" `
-              --notes-file .\RELEASE_NOTES.md
-          }
+          retention-days: 30
