@@ -243,7 +243,7 @@ inline bool WinRTUtils::Initialize()
         m_smtc.IsRewindEnabled(false);
         auto updater = m_smtc.DisplayUpdater();
         updater.Type(winrt::Windows::Media::MediaPlaybackType::Music);
-        updater.AppMediaId(L"AIMP SMTC Sync");
+        updater.AppMediaId(L"AIMP SMTC Enhanced");
         m_smtc.PlaybackStatus(winrt::Windows::Media::MediaPlaybackStatus::Stopped);
         m_smtc.AutoRepeatMode(winrt::Windows::Media::MediaPlaybackAutoRepeatMode::None);
         m_smtc.ShuffleEnabled(false);
@@ -315,21 +315,26 @@ inline bool WinRTUtils::Initialize()
 
 inline void WinRTUtils::Shutdown()
 {
-    try
+    // Explicitly retire the SMTC session before releasing the HWND it is associated with.
+    // This prevents stale media cards when AIMP is closed, the plugin is disabled, or it is
+    // initialized again during the same Windows logon session.
+    if (m_smtc)
     {
-        if (m_smtc && m_buttonPressedToken.value != 0)
-            m_smtc.ButtonPressed(m_buttonPressedToken);
-        if (m_smtc && m_seekRequestedToken.value != 0)
-            m_smtc.PlaybackPositionChangeRequested(m_seekRequestedToken);
-        if (m_smtc && m_repeatRequestedToken.value != 0)
-            m_smtc.AutoRepeatModeChangeRequested(m_repeatRequestedToken);
-        if (m_smtc && m_shuffleRequestedToken.value != 0)
-            m_smtc.ShuffleEnabledChangeRequested(m_shuffleRequestedToken);
-        if (m_smtc && m_rateRequestedToken.value != 0)
-            m_smtc.PlaybackRateChangeRequested(m_rateRequestedToken);
-    }
-    catch (...)
-    {
+        try
+        {
+            ClearMediaInfo();
+        }
+        catch (...)
+        {
+        }
+
+        // Remove each event independently: one failed token removal must not leave the
+        // remaining handlers registered against an object being torn down.
+        try { if (m_buttonPressedToken.value != 0) m_smtc.ButtonPressed(m_buttonPressedToken); } catch (...) {}
+        try { if (m_seekRequestedToken.value != 0) m_smtc.PlaybackPositionChangeRequested(m_seekRequestedToken); } catch (...) {}
+        try { if (m_repeatRequestedToken.value != 0) m_smtc.AutoRepeatModeChangeRequested(m_repeatRequestedToken); } catch (...) {}
+        try { if (m_shuffleRequestedToken.value != 0) m_smtc.ShuffleEnabledChangeRequested(m_shuffleRequestedToken); } catch (...) {}
+        try { if (m_rateRequestedToken.value != 0) m_smtc.PlaybackRateChangeRequested(m_rateRequestedToken); } catch (...) {}
     }
 
     m_buttonPressedToken = {};
@@ -337,6 +342,14 @@ inline void WinRTUtils::Shutdown()
     m_repeatRequestedToken = {};
     m_shuffleRequestedToken = {};
     m_rateRequestedToken = {};
+
+    // Drop callbacks capturing SmtcSyncManager before the manager can be destroyed.
+    m_commandCallback = {};
+    m_seekCallback = {};
+    m_repeatCallback = {};
+    m_shuffleCallback = {};
+    m_playbackRateCallback = {};
+
     m_smtc = nullptr;
 
     if (m_apartmentInitialized)
@@ -409,9 +422,11 @@ inline bool BuildThumbnailReference(
     winrt::Windows::Storage::Streams::RandomAccessStreamReference reference{ nullptr };
     std::thread worker([&]()
     {
+        bool apartmentInitialized = false;
         try
         {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
+            apartmentInitialized = true;
 
             auto stream = winrt::Windows::Storage::Streams::InMemoryRandomAccessStream();
             auto writer = winrt::Windows::Storage::Streams::DataWriter(stream);
@@ -425,13 +440,14 @@ inline bool BuildThumbnailReference(
 
             reference = winrt::Windows::Storage::Streams::RandomAccessStreamReference::CreateFromStream(stream);
             success = true;
-
-            winrt::uninit_apartment();
         }
         catch (...)
         {
             success = false;
         }
+
+        if (apartmentInitialized)
+            winrt::uninit_apartment();
     });
     worker.join();
 
@@ -451,7 +467,7 @@ inline bool WinRTUtils::UpdateMediaInfo(const TrackInfo& trackInfo)
 
         auto updater = m_smtc.DisplayUpdater();
         updater.Type(winrt::Windows::Media::MediaPlaybackType::Music);
-        updater.AppMediaId(L"AIMP SMTC Sync");
+        updater.AppMediaId(L"AIMP SMTC Enhanced");
 
         auto props = updater.MusicProperties();
         props.Title(winrt::hstring(trackInfo.title.empty() ? L"Unknown Title" : trackInfo.title));
@@ -624,6 +640,16 @@ inline bool WinRTUtils::ClearMediaInfo()
         m_smtc.UpdateTimelineProperties(timeline);
 
         m_smtc.PlaybackStatus(winrt::Windows::Media::MediaPlaybackStatus::Stopped);
+        m_smtc.IsPlayEnabled(false);
+        m_smtc.IsPauseEnabled(false);
+        m_smtc.IsNextEnabled(false);
+        m_smtc.IsPreviousEnabled(false);
+        m_smtc.IsStopEnabled(false);
+        m_smtc.IsFastForwardEnabled(false);
+        m_smtc.IsRewindEnabled(false);
+        m_smtc.AutoRepeatMode(winrt::Windows::Media::MediaPlaybackAutoRepeatMode::None);
+        m_smtc.ShuffleEnabled(false);
+        m_smtc.PlaybackRate(1.0);
         m_smtc.IsEnabled(false);
         return true;
     }
@@ -641,13 +667,13 @@ inline bool WinRTUtils::CreateHiddenWindow()
     WNDCLASSW windowClass = {};
     windowClass.lpfnWndProc = DefWindowProcW;
     windowClass.hInstance = GetModuleHandleW(nullptr);
-    windowClass.lpszClassName = L"AimpSmtcSyncWindow";
+    windowClass.lpszClassName = L"AimpSmtcEnhancedSessionWindow";
     RegisterClassW(&windowClass);
 
     m_window = CreateWindowExW(
         0,
         windowClass.lpszClassName,
-        L"AIMP SMTC Sync",
+        L"AIMP SMTC Enhanced",
         WS_OVERLAPPED,
         0,
         0,
