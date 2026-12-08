@@ -1,48 +1,24 @@
-# AIMP SMTC Enhanced — development build
+# AIMP SMTC Enhanced 0.5.0-dev
 
-A native C++ AIMP plugin that publishes AIMP playback information to Windows System Media Transport Controls (SMTC).
+Enhanced native AIMP plugin for Windows System Media Transport Controls.
 
-## Target
+## Settings page
 
-- AIMP 5.40.2731
-- Windows 11 26H2
-- x64
-- AIMP SDK 5.40 headers supplied with this workspace
+The plugin adds an AIMP Preferences page with persistent options for:
 
-## Current source baseline
+- Enable/disable Windows SMTC integration
+- Show/hide embedded album artwork
+- Synchronize shuffle
+- Synchronize repeat
+- Enable/disable Windows timeline, rewind and fast-forward seeking
+- Choose a rewind/fast-forward interval: 5, 10, 15, 30 or 60 seconds
 
-The supplied v0.2.0 code already contains:
+Settings are stored in `AIMP-SMTC-Enhanced.ini` under the AIMP profile directory.
 
-- Windows SMTC session integration
-- Play, pause, stop, previous and next commands
-- Timeline updates and absolute seeking
-- Shuffle and repeat synchronization
-- Playback-rate synchronization
-- Album artwork extraction through the AIMP Album Art service
-- Command availability updates
+## Seeking behavior
 
-## Scope agreed for the enhanced fork
+Windows SMTC exposes absolute timeline seeking plus dedicated FastForward and Rewind buttons. Timeline dragging seeks to the requested absolute position; the separate buttons seek by the configured interval.
 
-- Keep standard album-art support; no alternate artwork fallback system.
-- Do not add internet-radio-specific metadata handling.
-- Add an AIMP-accessible settings interface and per-feature toggles.
-- Add configurable seek behavior where supported by Windows SMTC.
-- Preserve playback, shuffle and repeat synchronization.
+## Build
 
-## Important implementation note about seek intervals
-
-The standard SMTC timeline scrub event supplies an absolute requested playback position, not a configurable seek increment. A 5/10/15/30-second step can only sensibly apply to explicit rewind/fast-forward button commands if those buttons are exposed and enabled by the Windows SMTC implementation. It must not quantize the timeline slider or make normal seeking inaccurate.
-
-## Build without installing Visual Studio on your PC
-
-This repository includes a GitHub Actions workflow at `.github/workflows/build-windows.yml`. Push the source to a GitHub repository, then use **Actions → Build AIMP SMTC Enhanced → Run workflow**. The workflow builds Release x64 on a Windows Server 2022 runner and uploads the DLL and ZIP as downloadable artifacts.
-
-The workflow is build automation, not proof that the plugin works on the target PC. The resulting DLL still needs runtime testing with AIMP 5.40.2731 and Windows 11 26H2.
-
-## Local build (optional)
-
-Requires Visual Studio 2022 Build Tools with **Desktop development with C++**, MSVC v143, and Windows SDK 10.0.26100.0 or newer. Run `build-x64.cmd` from a Developer Command Prompt.
-
-## Licensing
-
-The uploaded archive did not include a license file. Check the upstream repository's license and preserve all notices before publishing or redistributing a modified fork. Do not assume that source availability alone grants redistribution rights.
+Use the included GitHub Actions workflow to build Release x64 on a Windows runner. The repository includes AIMP SDK v5.40 C++ headers at `sdk/Sources/Cpp`.

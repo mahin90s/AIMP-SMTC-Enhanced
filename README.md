@@ -1,25 +1,32 @@
-# AIMP SMTC Sync
+# AIMP SMTC Enhanced 0.5.0-dev
 
-> **停止维护：目前的 AIMP 测试版本已原生支持相关功能，因此本项目不再更新。**
+Native x64 AIMP plugin integrating playback with Windows System Media Transport Controls (SMTC).
 
-将 AIMP 的播放信息和控制能力同步到 Windows System Media Transport Controls（SMTC）。
+## Implemented in this development revision
 
-## 功能
+- AIMP Preferences settings page
+- Persistent settings in the AIMP profile directory
+- Master SMTC enable/disable
+- Embedded album-art display toggle
+- Shuffle synchronization toggle
+- Repeat synchronization toggle
+- Timeline seeking toggle
+- Native SMTC Rewind and FastForward button handling
+- Configurable rewind/fast-forward step: 5, 10, 15, 30, or 60 seconds
 
-- 显示标题、艺术家、专辑、专辑艺术家、流派和曲目编号
-- 显示专辑封面、播放状态、播放进度和总时长
-- 从 Windows 控制播放、暂停、停止、上一首、下一首和播放位置
-- 双向同步随机播放、单曲重复和播放速率
-- 根据 AIMP 实际状态启用或禁用媒体控制按钮
-- 播放结束后自动清理 SMTC 会话
-- 向 SMTC 传输应用媒体标识 `AIMP SMTC Sync`
+## Explicit exclusions
 
-## 安装
+- No internet-radio-specific metadata features
+- No artwork fallback/search system; existing embedded/local artwork support is retained
 
-将 `AimpSmtcSync.dll` 安装到 AIMP，并在插件设置中启用。
+## Build without installing Visual Studio locally
 
-## 构建
+Use the GitHub Actions workflow `.github/workflows/build-windows.yml`. The repository must retain the supplied AIMP SDK headers in `sdk/Sources/Cpp`. The workflow builds Release x64 on a Windows GitHub-hosted runner and uploads a ZIP artifact.
 
-需要 Visual Studio 2022、Windows SDK 10.0.17763.0+ 和 AIMP SDK v5.40+。
+## Target environment
 
-Release x64 输出：`bin\x64\Release\AimpSmtcSync.dll`
+- AIMP 5.40.2731 (tested by the user with the earlier baseline build)
+- Windows 11 26H2
+- AIMP SDK v5.40 C++ headers
+
+The 0.5.0-dev changes have not yet been compiled or runtime-tested. Run the GitHub Actions workflow and test the resulting DLL before treating this as a release.
