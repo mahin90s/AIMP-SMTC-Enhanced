@@ -7,6 +7,8 @@ on:
     paths:
       - 'src/**'
       - 'sdk/Sources/Cpp/**'
+      - 'INSTALLATION.md'
+      - 'README-ENHANCED.md'
       - '*.sln'
       - '.github/workflows/build-windows.yml'
 
@@ -22,6 +24,19 @@ jobs:
 
       - name: Set up MSBuild
         uses: microsoft/setup-msbuild@v2
+
+      - name: Verify AIMP SDK headers
+        shell: pwsh
+        run: |
+          $required = @(
+            '.\sdk\Sources\Cpp\apiPlugin.h',
+            '.\sdk\Sources\Cpp\apiCore.h',
+            '.\sdk\Sources\Cpp\apiOptions.h',
+            '.\sdk\Sources\Cpp\apiPlayer.h'
+          )
+          foreach ($file in $required) {
+            if (!(Test-Path $file)) { throw "Missing AIMP SDK header: $file" }
+          }
 
       - name: Build Release x64
         shell: pwsh
