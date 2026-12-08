@@ -1,4 +1,4 @@
-# AIMP SMTC Enhanced
+# AIMP SMTC Enhanced (Fork of kongrolo/aimp-smtc-sync)
 
 Native x64 AIMP plugin integrating playback with Windows System Media Transport Controls (SMTC).
 
