@@ -32,6 +32,7 @@
 #include "apiObjects.h"
 #include "apiTypes.h"
 #include "apiMessages.h"
+#include "SmtcSettings.h"
 
 enum SmtcCommandType
 {
@@ -40,7 +41,9 @@ enum SmtcCommandType
     SMTC_COMMAND_PLAY = 3,
     SMTC_COMMAND_PAUSE = 4,
     SMTC_COMMAND_PLAY_PAUSE = 5,
-    SMTC_COMMAND_STOP = 6
+    SMTC_COMMAND_STOP = 6,
+    SMTC_COMMAND_FAST_FORWARD = 7,
+    SMTC_COMMAND_REWIND = 8
 };
 
 class TrackInfo
@@ -135,13 +138,14 @@ public:
     bool UpdatePlaybackState(int playerState);
     bool UpdateTimeline(double position, double duration);
     bool UpdatePlaybackOptions(bool repeatEnabled, bool shuffleEnabled, double playbackRate);
-    bool UpdateCommandAvailability(bool play, bool pause, bool next, bool previous, bool stop);
+    bool UpdateCommandAvailability(bool play, bool pause, bool next, bool previous, bool stop, bool seek);
     bool ClearMediaInfo();
 
     void SetCommandCallback(std::function<void(int)> callback);
     void SetSeekCallback(std::function<void(double)> callback);
     void SetRepeatCallback(std::function<void(winrt::Windows::Media::MediaPlaybackAutoRepeatMode)> callback);
     void SetShuffleCallback(std::function<void(bool)> callback);
+    void SetTimelineSeekingEnabled(bool enabled);
     void SetPlaybackRateCallback(std::function<void(double)> callback);
     bool SendCommand(int command);
     bool SendSeekCommand(double seconds);
@@ -164,6 +168,7 @@ private:
     std::function<void(winrt::Windows::Media::MediaPlaybackAutoRepeatMode)> m_repeatCallback;
     std::function<void(bool)> m_shuffleCallback;
     std::function<void(double)> m_playbackRateCallback;
+    bool m_timelineSeekingEnabled = true;
 };
 
 inline WinRTUtils::WinRTUtils()
@@ -234,6 +239,8 @@ inline bool WinRTUtils::Initialize()
         m_smtc.IsNextEnabled(false);
         m_smtc.IsPreviousEnabled(false);
         m_smtc.IsStopEnabled(false);
+        m_smtc.IsFastForwardEnabled(false);
+        m_smtc.IsRewindEnabled(false);
         auto updater = m_smtc.DisplayUpdater();
         updater.Type(winrt::Windows::Media::MediaPlaybackType::Music);
         updater.AppMediaId(L"AIMP SMTC Sync");
@@ -257,6 +264,10 @@ inline bool WinRTUtils::Initialize()
                 SendCommand(SMTC_COMMAND_PAUSE);
             else if (button == winrt::Windows::Media::SystemMediaTransportControlsButton::Stop)
                 SendCommand(SMTC_COMMAND_STOP);
+            else if (button == winrt::Windows::Media::SystemMediaTransportControlsButton::FastForward)
+                SendCommand(SMTC_COMMAND_FAST_FORWARD);
+            else if (button == winrt::Windows::Media::SystemMediaTransportControlsButton::Rewind)
+                SendCommand(SMTC_COMMAND_REWIND);
         });
 
         m_seekRequestedToken = m_smtc.PlaybackPositionChangeRequested([this](
@@ -264,7 +275,8 @@ inline bool WinRTUtils::Initialize()
             winrt::Windows::Media::PlaybackPositionChangeRequestedEventArgs const& args)
         {
             const double seconds = static_cast<double>(args.RequestedPlaybackPosition().count()) / 10000000.0;
-            SendSeekCommand(seconds);
+            if (m_timelineSeekingEnabled)
+                SendSeekCommand(seconds);
         });
 
         m_repeatRequestedToken = m_smtc.AutoRepeatModeChangeRequested([this](
@@ -369,6 +381,11 @@ inline void WinRTUtils::SetRepeatCallback(
 inline void WinRTUtils::SetShuffleCallback(std::function<void(bool)> callback)
 {
     m_shuffleCallback = callback;
+}
+
+inline void WinRTUtils::SetTimelineSeekingEnabled(bool enabled)
+{
+    m_timelineSeekingEnabled = enabled;
 }
 
 inline void WinRTUtils::SetPlaybackRateCallback(std::function<void(double)> callback)
@@ -514,7 +531,8 @@ inline bool WinRTUtils::UpdateCommandAvailability(
     bool pause,
     bool next,
     bool previous,
-    bool stop)
+    bool stop,
+    bool seek)
 {
     try
     {
@@ -526,6 +544,8 @@ inline bool WinRTUtils::UpdateCommandAvailability(
         m_smtc.IsNextEnabled(next);
         m_smtc.IsPreviousEnabled(previous);
         m_smtc.IsStopEnabled(stop);
+        m_smtc.IsFastForwardEnabled(seek);
+        m_smtc.IsRewindEnabled(seek);
         return true;
     }
     catch (...)
@@ -679,6 +699,7 @@ public:
     ~SmtcSyncManager();
 
     bool Initialize(IAIMPCore* core);
+    void ApplySettings(const SmtcFeatureSettings& settings);
     void Shutdown();
 
     void OnPlayerStateChanged(int state);
@@ -692,6 +713,7 @@ public:
     void ClearSmtc();
 
 private:
+    bool StartWinRT();
     bool GetCurrentTrackInfo(TrackInfo& outInfo);
     bool GetPlayerService(IAIMPServicePlayer** outService);
     bool GetAlbumArt(IAIMPString* fileUri, TrackInfo& outInfo);
@@ -717,6 +739,7 @@ private:
     TrackInfo m_lastSyncedTrack;
     int m_lastPlayerState;
     bool m_initialized;
+    SmtcFeatureSettings m_settings;
 };
 
 inline SmtcSyncManager::SmtcSyncManager()
@@ -724,6 +747,7 @@ inline SmtcSyncManager::SmtcSyncManager()
     , m_winrtAvailable(false)
     , m_lastPlayerState(-1)
     , m_initialized(false)
+    , m_settings()
 {
     m_winrt = std::make_unique<WinRTUtils>();
 }
@@ -755,36 +779,73 @@ inline bool SmtcSyncManager::Initialize(IAIMPCore* core)
 
     m_core = core;
     m_core->AddRef();
+    m_initialized = true;
+    StartWinRT();
+    return true;
+}
 
-    m_winrtAvailable = m_winrt && m_winrt->Initialize();
-    if (m_winrtAvailable)
+inline bool SmtcSyncManager::StartWinRT()
+{
+    if (!m_initialized || !m_settings.enabled || !m_winrt)
+        return false;
+    if (m_winrtAvailable && m_winrt->IsInitialized())
+        return true;
+
+    m_winrtAvailable = m_winrt->Initialize();
+    if (!m_winrtAvailable)
+        return false;
+
+    m_winrt->SetCommandCallback([this](int command) { ExecuteAimpCommand(command); });
+    m_winrt->SetSeekCallback([this](double seconds) { ExecuteAimpSeek(seconds); });
+    m_winrt->SetRepeatCallback([this](winrt::Windows::Media::MediaPlaybackAutoRepeatMode mode)
     {
-        m_winrt->SetCommandCallback([this](int command)
-        {
-            ExecuteAimpCommand(command);
-        });
-        m_winrt->SetSeekCallback([this](double seconds)
-        {
-            ExecuteAimpSeek(seconds);
-        });
-        m_winrt->SetRepeatCallback([this](winrt::Windows::Media::MediaPlaybackAutoRepeatMode mode)
-        {
+        if (m_settings.syncRepeat)
             ExecuteAimpRepeatMode(mode);
-        });
-        m_winrt->SetShuffleCallback([this](bool enabled)
-        {
+        else
+            SyncPlaybackOptionsFromAimp();
+    });
+    m_winrt->SetShuffleCallback([this](bool enabled)
+    {
+        if (m_settings.syncShuffle)
             ExecuteAimpShuffle(enabled);
-        });
-        m_winrt->SetPlaybackRateCallback([this](double rate)
-        {
-            ExecuteAimpPlaybackRate(rate);
-        });
-        SyncPlaybackOptionsFromAimp();
-        SyncCommandAvailabilityFromAimp();
+        else
+            SyncPlaybackOptionsFromAimp();
+    });
+    m_winrt->SetPlaybackRateCallback([this](double rate) { ExecuteAimpPlaybackRate(rate); });
+    m_winrt->SetTimelineSeekingEnabled(m_settings.allowTimelineSeeking);
+    SyncPlaybackOptionsFromAimp();
+    SyncCommandAvailabilityFromAimp();
+    return true;
+}
+
+inline void SmtcSyncManager::ApplySettings(const SmtcFeatureSettings& settings)
+{
+    const bool wasEnabled = m_settings.enabled;
+    m_settings = settings;
+
+    if (!m_initialized)
+        return;
+
+    if (!m_settings.enabled)
+    {
+        ClearSmtc();
+        if (m_winrt)
+            m_winrt->Shutdown();
+        m_winrtAvailable = false;
+        return;
     }
 
-    m_initialized = true;
-    return true;
+    if (!wasEnabled || !m_winrtAvailable)
+        StartWinRT();
+
+    if (m_winrtAvailable && m_winrt)
+    {
+        m_winrt->SetTimelineSeekingEnabled(m_settings.allowTimelineSeeking);
+        SyncPlaybackOptionsFromAimp();
+        SyncCommandAvailabilityFromAimp();
+        m_lastSyncedTrack.Clear();
+        OnTrackChanged();
+    }
 }
 
 inline void SmtcSyncManager::Shutdown()
@@ -876,7 +937,14 @@ inline void SmtcSyncManager::SyncToSmtc()
     if (!m_currentTrack.HasChanged(m_lastSyncedTrack))
         return;
 
-    if (!m_winrt->UpdateMediaInfo(m_currentTrack) || !m_winrt->UpdatePlaybackState(m_currentTrack.playerState))
+    TrackInfo mediaTrack = m_currentTrack;
+    if (!m_settings.showArtwork)
+    {
+        mediaTrack.hasArtwork = false;
+        mediaTrack.artworkData.clear();
+    }
+
+    if (!m_winrt->UpdateMediaInfo(mediaTrack) || !m_winrt->UpdatePlaybackState(m_currentTrack.playerState))
     {
         m_winrtAvailable = false;
         return;
@@ -1068,6 +1136,28 @@ inline bool SmtcSyncManager::ExecuteAimpCommand(int command)
     if (!m_core)
         return false;
 
+    if (command == SMTC_COMMAND_FAST_FORWARD || command == SMTC_COMMAND_REWIND)
+    {
+        if (!m_settings.allowTimelineSeeking)
+            return false;
+
+        IAIMPServicePlayer* playerService = nullptr;
+        if (!GetPlayerService(&playerService))
+            return false;
+
+        double position = m_currentTrack.position;
+        double duration = m_currentTrack.duration;
+        playerService->GetPosition(&position);
+        playerService->GetDuration(&duration);
+        playerService->Release();
+
+        const double step = static_cast<double>(std::clamp(m_settings.seekStepSeconds, 5, 60));
+        const double target = command == SMTC_COMMAND_FAST_FORWARD
+            ? position + step
+            : position - step;
+        return ExecuteAimpSeek(target);
+    }
+
     IAIMPServiceMessageDispatcher* dispatcher = nullptr;
     HRESULT hr = m_core->QueryInterface(IID_IAIMPServiceMessageDispatcher, (void**)&dispatcher);
     if (FAILED(hr) || !dispatcher)
@@ -1217,6 +1307,11 @@ inline void SmtcSyncManager::SyncPlaybackOptionsFromAimp()
     ReadAimpBoolProperty(AIMP_MSG_PROPERTY_SHUFFLE, shuffleEnabled);
     ReadAimpFloatProperty(AIMP_MSG_PROPERTY_TEMPO, playbackRate);
 
+    if (!m_settings.syncRepeat)
+        repeatEnabled = false;
+    if (!m_settings.syncShuffle)
+        shuffleEnabled = false;
+
     if (!m_winrt->UpdatePlaybackOptions(repeatEnabled, shuffleEnabled, playbackRate))
         m_winrtAvailable = false;
 }
@@ -1231,7 +1326,8 @@ inline void SmtcSyncManager::SyncCommandAvailabilityFromAimp()
             IsAimpCommandEnabled(AIMP_MSG_CMD_PAUSE),
             IsAimpCommandEnabled(AIMP_MSG_CMD_NEXT),
             IsAimpCommandEnabled(AIMP_MSG_CMD_PREV),
-            IsAimpCommandEnabled(AIMP_MSG_CMD_STOP)))
+            IsAimpCommandEnabled(AIMP_MSG_CMD_STOP),
+            m_settings.allowTimelineSeeking && m_currentTrack.duration > 0.0))
     {
         m_winrtAvailable = false;
     }
@@ -1240,6 +1336,8 @@ inline void SmtcSyncManager::SyncCommandAvailabilityFromAimp()
 inline bool SmtcSyncManager::ExecuteAimpRepeatMode(
     winrt::Windows::Media::MediaPlaybackAutoRepeatMode mode)
 {
+    if (!m_settings.syncRepeat)
+        return false;
     bool success = false;
     if (mode == winrt::Windows::Media::MediaPlaybackAutoRepeatMode::None)
         success = WriteAimpBoolProperty(AIMP_MSG_PROPERTY_REPEAT, false);
@@ -1252,6 +1350,8 @@ inline bool SmtcSyncManager::ExecuteAimpRepeatMode(
 
 inline bool SmtcSyncManager::ExecuteAimpShuffle(bool enabled)
 {
+    if (!m_settings.syncShuffle)
+        return false;
     const bool success = WriteAimpBoolProperty(AIMP_MSG_PROPERTY_SHUFFLE, enabled);
     SyncPlaybackOptionsFromAimp();
     return success;

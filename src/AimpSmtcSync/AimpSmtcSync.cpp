@@ -1,8 +1,282 @@
 #include "pch.h"
 #include "AimpSmtcSync.h"
 #include "SmtcSyncManager.h"
+#include <commctrl.h>
+#include <string>
+#include <functional>
+#include <utility>
+
+#pragma comment(lib, "Comctl32.lib")
 
 static const GUID IID_IAIMPPlugin = {0x41494D50, 0x5072, 0x6F67, 0x72, 0x61, 0x6D, 0x00, 0x00, 0x00, 0x00, 0x00};
+
+namespace
+{
+    constexpr wchar_t kSettingsSection[] = L"AIMP SMTC Enhanced";
+    constexpr wchar_t kSettingsFile[] = L"AIMP-SMTC-Enhanced.ini";
+    constexpr int IDC_ENABLE_SMTC = 1001;
+    constexpr int IDC_SHOW_ARTWORK = 1002;
+    constexpr int IDC_SYNC_SHUFFLE = 1003;
+    constexpr int IDC_SYNC_REPEAT = 1004;
+    constexpr int IDC_ALLOW_SEEK = 1005;
+    constexpr int IDC_SEEK_STEP = 1006;
+
+    std::wstring GetSettingsFilePath(IAIMPCore* core)
+    {
+        if (!core)
+            return {};
+        IAIMPString* profile = nullptr;
+        if (FAILED(core->GetPath(AIMP_CORE_PATH_PROFILE, &profile)) || !profile)
+            return {};
+        std::wstring path(profile->GetData() ? profile->GetData() : L"");
+        profile->Release();
+        if (!path.empty() && path.back() != L'\\' && path.back() != L'/')
+            path += L'\\';
+        path += kSettingsFile;
+        return path;
+    }
+
+    void LoadSettingsFromIni(const std::wstring& path, SmtcFeatureSettings& s)
+    {
+        if (path.empty()) return;
+        s.enabled = GetPrivateProfileIntW(kSettingsSection, L"EnableSMTC", s.enabled ? 1 : 0, path.c_str()) != 0;
+        s.showArtwork = GetPrivateProfileIntW(kSettingsSection, L"ShowArtwork", s.showArtwork ? 1 : 0, path.c_str()) != 0;
+        s.syncShuffle = GetPrivateProfileIntW(kSettingsSection, L"SyncShuffle", s.syncShuffle ? 1 : 0, path.c_str()) != 0;
+        s.syncRepeat = GetPrivateProfileIntW(kSettingsSection, L"SyncRepeat", s.syncRepeat ? 1 : 0, path.c_str()) != 0;
+        s.allowTimelineSeeking = GetPrivateProfileIntW(kSettingsSection, L"AllowTimelineSeeking", s.allowTimelineSeeking ? 1 : 0, path.c_str()) != 0;
+        s.seekStepSeconds = GetPrivateProfileIntW(kSettingsSection, L"SeekStepSeconds", s.seekStepSeconds, path.c_str());
+        if (s.seekStepSeconds != 5 && s.seekStepSeconds != 10 && s.seekStepSeconds != 15 && s.seekStepSeconds != 30 && s.seekStepSeconds != 60)
+            s.seekStepSeconds = 10;
+    }
+
+    void SaveSettingsToIni(const std::wstring& path, const SmtcFeatureSettings& s)
+    {
+        if (path.empty()) return;
+        auto write = [&](const wchar_t* key, bool value)
+        {
+            WritePrivateProfileStringW(kSettingsSection, key, value ? L"1" : L"0", path.c_str());
+        };
+        write(L"EnableSMTC", s.enabled);
+        write(L"ShowArtwork", s.showArtwork);
+        write(L"SyncShuffle", s.syncShuffle);
+        write(L"SyncRepeat", s.syncRepeat);
+        write(L"AllowTimelineSeeking", s.allowTimelineSeeking);
+        const std::wstring step = std::to_wstring(std::clamp(s.seekStepSeconds, 5, 60));
+        WritePrivateProfileStringW(kSettingsSection, L"SeekStepSeconds", step.c_str(), path.c_str());
+    }
+}
+
+class SmtcOptionsFrame final : public IAIMPOptionsDialogFrame
+{
+public:
+    SmtcOptionsFrame(IAIMPCore* core, SmtcFeatureSettings* settings, std::wstring* settingsPath,
+        std::function<void(const SmtcFeatureSettings&)> apply)
+        : m_refCount(1), m_core(core), m_settings(settings), m_settingsPath(settingsPath), m_apply(std::move(apply)), m_window(nullptr)
+    {
+        if (m_core) m_core->AddRef();
+        if (m_settings) m_pending = *m_settings;
+    }
+
+    ~SmtcOptionsFrame()
+    {
+        if (m_window) DestroyWindow(m_window);
+        m_window = nullptr;
+        if (m_core) m_core->Release();
+        m_core = nullptr;
+    }
+
+    HRESULT WINAPI QueryInterface(REFIID iid, void** ppv) override
+    {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(iid, IID_IUnknown) || IsEqualIID(iid, IID_IAIMPOptionsDialogFrame))
+        {
+            *ppv = static_cast<IAIMPOptionsDialogFrame*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG WINAPI AddRef() override { return InterlockedIncrement(&m_refCount); }
+    ULONG WINAPI Release() override
+    {
+        ULONG n = InterlockedDecrement(&m_refCount);
+        if (!n) delete this;
+        return n;
+    }
+
+    HRESULT WINAPI GetName(IAIMPString** value) override
+    {
+        if (!value) return E_POINTER;
+        *value = nullptr;
+        if (!m_core) return E_FAIL;
+        HRESULT hr = m_core->CreateObject(IID_IAIMPString, reinterpret_cast<void**>(value));
+        if (SUCCEEDED(hr) && *value)
+        {
+            hr = (*value)->SetData(const_cast<wchar_t*>(L"AIMP SMTC Enhanced"), 18);
+            if (FAILED(hr))
+            {
+                (*value)->Release();
+                *value = nullptr;
+            }
+        }
+        return hr;
+    }
+
+    HWND WINAPI CreateFrame(HWND parent) override
+    {
+        static const wchar_t className[] = L"AimpSmtcEnhancedOptionsFrame";
+        static bool registered = false;
+        if (!registered)
+        {
+            WNDCLASSEXW wc{};
+            wc.cbSize = sizeof(wc);
+            wc.lpfnWndProc = WindowProc;
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+            wc.lpszClassName = className;
+            RegisterClassExW(&wc);
+            registered = true;
+        }
+        m_window = CreateWindowExW(0, className, L"", WS_CHILD | WS_VISIBLE,
+            0, 0, 520, 260, parent, nullptr, GetModuleHandleW(nullptr), this);
+        if (m_window) BuildControls();
+        return m_window;
+    }
+
+    void WINAPI DestroyFrame() override
+    {
+        if (m_window) DestroyWindow(m_window);
+        m_window = nullptr;
+    }
+
+    void WINAPI Notification(int id) override
+    {
+        if (id == AIMP_SERVICE_OPTIONSDIALOG_NOTIFICATION_LOAD)
+        {
+            if (m_settings) m_pending = *m_settings;
+            if (m_settingsPath) LoadSettingsFromIni(*m_settingsPath, m_pending);
+            UpdateControls();
+        }
+        else if (id == AIMP_SERVICE_OPTIONSDIALOG_NOTIFICATION_SAVE)
+        {
+            ReadControls();
+            if (m_settings) *m_settings = m_pending;
+            if (m_settingsPath) SaveSettingsToIni(*m_settingsPath, m_pending);
+            if (m_apply) m_apply(m_pending);
+        }
+    }
+
+private:
+    static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+    {
+        SmtcOptionsFrame* self = reinterpret_cast<SmtcOptionsFrame*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == WM_NCCREATE)
+        {
+            auto cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+            self = static_cast<SmtcOptionsFrame*>(cs->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        }
+        if (self && msg == WM_COMMAND)
+        {
+            const int notification = HIWORD(wp);
+            if (notification == BN_CLICKED || (LOWORD(wp) == IDC_SEEK_STEP && notification == CBN_SELCHANGE))
+                self->NotifyModified();
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    void AddCheck(int id, const wchar_t* caption, int y)
+    {
+        HWND control = CreateWindowExW(0, L"BUTTON", caption,
+            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
+            18, y, 470, 24, m_window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+            GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+    }
+
+    void BuildControls()
+    {
+        AddCheck(IDC_ENABLE_SMTC, L"Enable Windows media controls (SMTC)", 18);
+        AddCheck(IDC_SHOW_ARTWORK, L"Show embedded album artwork in Windows media controls", 52);
+        AddCheck(IDC_SYNC_SHUFFLE, L"Synchronize shuffle between AIMP and Windows", 86);
+        AddCheck(IDC_SYNC_REPEAT, L"Synchronize repeat between AIMP and Windows", 120);
+        AddCheck(IDC_ALLOW_SEEK, L"Enable seeking controls in Windows media controls", 154);
+        HWND label = CreateWindowExW(0, L"STATIC", L"Rewind / fast-forward interval:",
+            WS_CHILD | WS_VISIBLE, 18, 194, 205, 24, m_window, nullptr, GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        HWND combo = CreateWindowExW(0, WC_COMBOBOXW, L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+            225, 190, 130, 140, m_window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SEEK_STEP)),
+            GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(combo, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        const int intervals[] = { 5, 10, 15, 30, 60 };
+        for (int seconds : intervals)
+        {
+            const std::wstring text = std::to_wstring(seconds) + L" seconds";
+            const LRESULT index = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
+            SendMessageW(combo, CB_SETITEMDATA, static_cast<WPARAM>(index), static_cast<LPARAM>(seconds));
+        }
+        UpdateControls();
+    }
+
+    void UpdateControls()
+    {
+        if (!m_window) return;
+        CheckDlgButton(m_window, IDC_ENABLE_SMTC, m_pending.enabled ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(m_window, IDC_SHOW_ARTWORK, m_pending.showArtwork ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(m_window, IDC_SYNC_SHUFFLE, m_pending.syncShuffle ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(m_window, IDC_SYNC_REPEAT, m_pending.syncRepeat ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(m_window, IDC_ALLOW_SEEK, m_pending.allowTimelineSeeking ? BST_CHECKED : BST_UNCHECKED);
+        HWND combo = GetDlgItem(m_window, IDC_SEEK_STEP);
+        const int count = static_cast<int>(SendMessageW(combo, CB_GETCOUNT, 0, 0));
+        for (int i = 0; i < count; ++i)
+        {
+            if (SendMessageW(combo, CB_GETITEMDATA, static_cast<WPARAM>(i), 0) == m_pending.seekStepSeconds)
+            {
+                SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(i), 0);
+                break;
+            }
+        }
+    }
+
+    void ReadControls()
+    {
+        if (!m_window) return;
+        m_pending.enabled = IsDlgButtonChecked(m_window, IDC_ENABLE_SMTC) == BST_CHECKED;
+        m_pending.showArtwork = IsDlgButtonChecked(m_window, IDC_SHOW_ARTWORK) == BST_CHECKED;
+        m_pending.syncShuffle = IsDlgButtonChecked(m_window, IDC_SYNC_SHUFFLE) == BST_CHECKED;
+        m_pending.syncRepeat = IsDlgButtonChecked(m_window, IDC_SYNC_REPEAT) == BST_CHECKED;
+        m_pending.allowTimelineSeeking = IsDlgButtonChecked(m_window, IDC_ALLOW_SEEK) == BST_CHECKED;
+        HWND combo = GetDlgItem(m_window, IDC_SEEK_STEP);
+        const LRESULT selected = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+        if (selected != CB_ERR)
+        {
+            const LRESULT value = SendMessageW(combo, CB_GETITEMDATA, static_cast<WPARAM>(selected), 0);
+            if (value != CB_ERR) m_pending.seekStepSeconds = static_cast<int>(value);
+        }
+    }
+
+    void NotifyModified()
+    {
+        if (!m_core) return;
+        IAIMPServiceOptionsDialog* service = nullptr;
+        if (SUCCEEDED(m_core->QueryInterface(IID_IAIMPServiceOptionsDialog, reinterpret_cast<void**>(&service))) && service)
+        {
+            service->FrameModified(this);
+            service->Release();
+        }
+    }
+
+    LONG m_refCount;
+    IAIMPCore* m_core;
+    SmtcFeatureSettings* m_settings;
+    std::wstring* m_settingsPath;
+    std::function<void(const SmtcFeatureSettings&)> m_apply;
+    SmtcFeatureSettings m_pending;
+    HWND m_window;
+};
 
 class AimpMessageHook : public IAIMPMessageHook
 {
@@ -63,6 +337,7 @@ AimpSmtcSyncPlugin::AimpSmtcSyncPlugin()
     , m_messageDispatcher(nullptr)
     , m_messageHook(nullptr)
     , m_lastPlayerState(-1)
+    , m_optionsFrame(nullptr)
 {
     m_syncManager = std::make_unique<SmtcSyncManager>();
 }
@@ -132,21 +407,43 @@ HRESULT WINAPI AimpSmtcSyncPlugin::Initialize(IAIMPCore* Core)
 {
     m_core = Core;
     m_core->AddRef();
+    m_settingsPath = GetSettingsFilePath(m_core);
+    LoadSettingsFromIni(m_settingsPath, m_settings);
 
+    m_syncManager->ApplySettings(m_settings);
     if (!m_syncManager->Initialize(m_core))
-    {
         return E_FAIL;
+
+    m_optionsFrame = new SmtcOptionsFrame(m_core, &m_settings, &m_settingsPath,
+        [this](const SmtcFeatureSettings& settings)
+        {
+            if (m_syncManager) m_syncManager->ApplySettings(settings);
+        });
+    if (m_optionsFrame)
+    {
+        HRESULT optionsResult = m_core->RegisterExtension(IID_IAIMPServiceOptionsDialog, m_optionsFrame);
+        if (FAILED(optionsResult))
+        {
+            m_optionsFrame->Release();
+            m_optionsFrame = nullptr;
+        }
     }
 
     SetupMessageHook();
     SyncCurrentTrack();
-
     return S_OK;
 }
 
 HRESULT WINAPI AimpSmtcSyncPlugin::Finalize()
 {
     TeardownMessageHook();
+
+    if (m_core && m_optionsFrame)
+    {
+        m_core->UnregisterExtension(m_optionsFrame);
+        m_optionsFrame->Release();
+        m_optionsFrame = nullptr;
+    }
 
     if (m_syncManager)
     {

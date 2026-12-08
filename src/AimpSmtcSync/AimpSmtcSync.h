@@ -17,15 +17,18 @@
 #include "apiObjects.h"
 #include "apiTypes.h"
 #include "apiMessages.h"
+#include "apiOptions.h"
+#include "SmtcSettings.h"
 
 #define PLUGIN_NAME L"AIMP SMTC Enhanced"
-#define PLUGIN_VERSION L"0.3.0-dev"
+#define PLUGIN_VERSION L"0.5.0-dev"
 #define PLUGIN_AUTHOR L"Enhanced fork (based on kong_rolo)"
 #define PLUGIN_SHORT_DESC L"Synchronizes AIMP playback info to Windows SMTC"
 #define PLUGIN_FULL_DESC L"AIMP SMTC Enhanced development build - Windows System Media Transport Controls integration"
 
 class SmtcSyncManager;
 class AimpMessageHook;
+class SmtcOptionsFrame;
 
 class AimpSmtcSyncPlugin : public IAIMPPlugin
 {
@@ -57,6 +60,9 @@ private:
     IAIMPServiceMessageDispatcher* m_messageDispatcher;
     AimpMessageHook* m_messageHook;
     int m_lastPlayerState;
+    SmtcFeatureSettings m_settings;
+    SmtcOptionsFrame* m_optionsFrame;
+    std::wstring m_settingsPath;
 };
 
 extern "C" __declspec(dllexport) HRESULT WINAPI AIMPPluginGetHeader(IAIMPPlugin** Header);
