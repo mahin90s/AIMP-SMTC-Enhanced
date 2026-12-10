@@ -1339,11 +1339,26 @@ inline bool SmtcSyncManager::ExecuteAimpRepeatMode(
     if (!m_settings.syncRepeat)
         return false;
     bool success = false;
-    if (mode == winrt::Windows::Media::MediaPlaybackAutoRepeatMode::None)
+    // AIMP exposes a single repeat on/off property, while Windows SMTC
+    // distinguishes Track and List. Both Windows repeat-enabled modes map
+    // to AIMP's repeat-on state; None maps to repeat-off.
+    switch (mode)
+    {
+    case winrt::Windows::Media::MediaPlaybackAutoRepeatMode::None:
         success = WriteAimpBoolProperty(AIMP_MSG_PROPERTY_REPEAT, false);
-    else if (mode == winrt::Windows::Media::MediaPlaybackAutoRepeatMode::Track)
-        success = WriteAimpBoolProperty(AIMP_MSG_PROPERTY_REPEAT, true);
+        break;
 
+    case winrt::Windows::Media::MediaPlaybackAutoRepeatMode::Track:
+    case winrt::Windows::Media::MediaPlaybackAutoRepeatMode::List:
+        success = WriteAimpBoolProperty(AIMP_MSG_PROPERTY_REPEAT, true);
+        break;
+
+    default:
+        return false;
+    }
+
+    // Re-read AIMP's authoritative state after applying the request so the
+    // Windows flyout reflects the state AIMP accepted.
     SyncPlaybackOptionsFromAimp();
     return success;
 }
